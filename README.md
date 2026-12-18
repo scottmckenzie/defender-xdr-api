@@ -1,6 +1,6 @@
 # defender-xdr-api
 
-Read-only PowerShell scripts for the Microsoft Defender XDR API.
+Read-only PowerShell scripts for the Microsoft Defender XDR API. They send only GET requests to Defender.
 
 ## Get-DefenderRecommendationState.ps1
 
@@ -68,6 +68,25 @@ App registration with a client secret:
 - **Section 2:** compare `status` and the counts with what the portal shows for the recommendation.
 - **Section 3:** if device groups covered by the exception still appear, `machineReferences` does not reflect the
   exception's scope, so this API cannot tell you which device groups are excepted.
+
+## Get-DefenderSoftwareVersionSummary.ps1
+
+Counts the rows of a Defender Vulnerability Management export by software name, software version, OS version and
+change status, for the software you name. Use it to see what the export reports in `softwareVersion`, for example
+whether rows for Windows itself carry the full OS build.
+
+- By default it reads the changes export, `GET /api/machines/SoftwareVulnerabilityChangesByMachine`, for the last
+  `-SinceDays` days (default 12, at most 14). With `-Full` it reads the full export,
+  `GET /api/machines/SoftwareVulnerabilitiesByMachine`, which can take a long time on a large tenant.
+- Each page is filtered as it arrives and then dropped, so memory use stays flat. It prints one progress line per
+  page; `-MaxPages` stops early. It never prints or saves device names, ids or paths.
+- It needs the application permission `Vulnerability.Read.All`. Sign-in is the same as for the recommendations
+  probe (`-Identity`, a certificate or a client secret).
+
+```powershell
+./Get-DefenderSoftwareVersionSummary.ps1 -Identity
+./Get-DefenderSoftwareVersionSummary.ps1 -Identity -Full -MaxPages 20 -SoftwareName 'edge*'
+```
 
 ## Licence
 
