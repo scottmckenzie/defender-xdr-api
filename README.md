@@ -80,12 +80,17 @@ whether rows for Windows itself carry the full OS build.
   `GET /api/machines/SoftwareVulnerabilitiesByMachine`, which can take a long time on a large tenant.
 - Each page is filtered as it arrives and then dropped, so memory use stays flat. It prints one progress line per
   page; `-MaxPages` stops early. It never prints or saves device names, ids or paths.
+- `-SoftwareVendor` and `-SoftwareName` take wildcards (defaults `microsoft` and `windows*`); use `'*'` for all.
+- With `-CountDistinct` it shows, per software, the rows and the distinct device + software version combinations,
+  most rows first (`-Top`, default 40), and the totals. Rows per combination is about the number of CVEs per device
+  and version. Device ids are held in memory only for this count, and memory grows with the number of combinations.
 - It needs the application permission `Vulnerability.Read.All`. Sign-in is the same as for the recommendations
   probe (`-Identity`, a certificate or a client secret).
 
 ```powershell
 ./Get-DefenderSoftwareVersionSummary.ps1 -Identity
 ./Get-DefenderSoftwareVersionSummary.ps1 -Identity -Full -MaxPages 20 -SoftwareName 'edge*'
+./Get-DefenderSoftwareVersionSummary.ps1 -Identity -Full -SoftwareVendor '*' -SoftwareName '*' -CountDistinct
 ```
 
 ## Licence

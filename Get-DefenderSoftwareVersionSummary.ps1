@@ -14,8 +14,12 @@
       -Full:    GET /api/machines/SoftwareVulnerabilitiesByMachine
                 (every current finding; slow on large tenants)
 
-    Each page is filtered as it arrives and then dropped, so memory stays flat. Device names, ids and paths are
-    never printed or saved. A progress line per page shows rows, page time and total time; -MaxPages stops early.
+    With -CountDistinct it counts, per software, rows and distinct device + software version combinations
+    instead, to show how many rows each device and version carries (one per CVE). Device ids are held in memory
+    only for that count and are never printed.
+
+    Each page is filtered as it arrives and then dropped, so memory stays flat (-CountDistinct keeps one entry per
+    combination). Device names, ids and paths are never printed or saved. A progress line per page shows rows, page time and total time; -MaxPages stops early.
     The token is renewed when it is older than 45 minutes. A nextLink seen twice stops the run with an error.
 
     Needs an identity with the application permission Vulnerability.Read.All (WindowsDefenderATP API),
@@ -29,6 +33,10 @@
 .EXAMPLE
     # The full export, at most 20 pages, for one product:
     ./Get-DefenderSoftwareVersionSummary.ps1 -Identity -Full -MaxPages 20 -SoftwareName 'edge*'
+
+.EXAMPLE
+    # Rows vs distinct device + version combinations, for every vendor and software in the full export:
+    ./Get-DefenderSoftwareVersionSummary.ps1 -Identity -Full -SoftwareVendor '*' -SoftwareName '*' -CountDistinct
 #>
 [CmdletBinding(DefaultParameterSetName = 'Certificate')]
 param(
@@ -44,7 +52,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Certificate')] [string] $CertificateThumbprint,
     [Parameter(Mandatory, ParameterSetName = 'Secret')]      [securestring] $ClientSecret,
 
-    # Rows to count: vendor (exact, case-insensitive) and name (wildcard, case-insensitive)
+    # Rows to count: vendor and name (wildcards, case-insensitive)
     [string] $SoftwareVendor = 'microsoft',
     [string] $SoftwareName = 'windows*',
 
@@ -52,6 +60,10 @@ param(
     [ValidateRange(1, 14)] [int] $SinceDays = 12,
     # Use the full export instead of the changes export
     [switch] $Full,
+    # Count rows and distinct device + software version combinations per software, instead of the version table
+    [switch] $CountDistinct,
+    # With -CountDistinct: how many software lines to show, most rows first
+    [ValidateRange(1, 100000)] [int] $Top = 40,
     [ValidateRange(1, 200000)] [int] $PageSize = 20000,
     # Stop after this many pages (0 = no limit)
     [ValidateRange(0, [int]::MaxValue)] [int] $MaxPages = 0,
@@ -121,6 +133,8 @@ if ($Full) {
 }
 
 $counts = @{}
+$bySoftware = @{}
+$distinct = 0
 $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $page = 0; $total = 0; $matched = 0
 $run = [Diagnostics.Stopwatch]::StartNew()
@@ -134,20 +148,51 @@ while ($uri) {
     $rows = @($resp.value)
     $total += $rows.Count
     foreach ($row in $rows) {
-        if ((Get-RowValue $row 'softwareVendor') -ne $SoftwareVendor -or (Get-RowValue $row 'softwareName') -notlike $SoftwareName) { continue }
+        if ((Get-RowValue $row 'softwareVendor') -notlike $SoftwareVendor -or (Get-RowValue $row 'softwareName') -notlike $SoftwareName) { continue }
         $matched++
+        if ($CountDistinct) {
+            $sw = '{0}|{1}' -f (Get-RowValue $row 'softwareVendor'), (Get-RowValue $row 'softwareName')
+            $entry = $bySoftware[$sw]
+            if (-not $entry) {
+                $entry = [pscustomobject]@{ Rows = 0; Combos = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
+                $bySoftware[$sw] = $entry
+            }
+            $entry.Rows++
+            if ($entry.Combos.Add(('{0}|{1}' -f (Get-RowValue $row 'deviceId'), (Get-RowValue $row 'softwareVersion')))) { $distinct++ }
+            continue
+        }
         $key = '{0}|{1}|{2}|{3}' -f (Get-RowValue $row 'softwareName'), (Get-RowValue $row 'softwareVersion'),
             (Get-RowValue $row 'osVersion'), (Get-RowValue $row 'status')
         $counts[$key] = 1 + [int]$counts[$key]
     }
-    Write-Host ("page {0}: {1} rows ({2:n1}s); {3} rows, {4} matching, {5:n0}s in all" -f
-        $page, $rows.Count, $pageTimer.Elapsed.TotalSeconds, $total, $matched, $run.Elapsed.TotalSeconds) -ForegroundColor DarkGray
+    $distinctText = if ($CountDistinct) { ", $distinct distinct device+version" } else { '' }
+    Write-Host ("page {0}: {1} rows ({2:n1}s); {3} rows, {4} matching{5}, {6:n0}s in all" -f
+        $page, $rows.Count, $pageTimer.Elapsed.TotalSeconds, $total, $matched, $distinctText, $run.Elapsed.TotalSeconds) -ForegroundColor DarkGray
     $next = $resp.PSObject.Properties['@odata.nextLink']
     $uri = if ($next) { [string]$next.Value } else { $null }
     if ($uri -and $MaxPages -gt 0 -and $page -ge $MaxPages) {
         Write-Warning "Stopped after $MaxPages page(s); the export has more. The table covers only what was read."
         $uri = $null
     }
+}
+
+if ($CountDistinct) {
+    $summary = $bySoftware.GetEnumerator() | ForEach-Object {
+        $p = $_.Key.Split('|')
+        [pscustomobject]@{
+            softwareVendor = $p[0]; softwareName = $p[1]; rows = $_.Value.Rows; deviceVersions = $_.Value.Combos.Count
+            rowsEach = [math]::Round($_.Value.Rows / [math]::Max(1, $_.Value.Combos.Count), 1)
+        }
+    } | Sort-Object rows -Descending
+    $summary | Select-Object -First $Top | Format-Table -AutoSize | Out-Host
+    Write-Host ("{0} software, {1} matching rows, {2} distinct device + software version combinations ({3:n1} rows each)." -f
+        @($summary).Count, $matched, $distinct, ($matched / [math]::Max(1, $distinct))) -ForegroundColor Cyan
+    Write-Host @"
+== How to read this ==
+- deviceVersions: distinct device + software version combinations; rows / deviceVersions is about the number
+  of CVEs per device and version. A store keyed by device + software + version holds deviceVersions rows.
+"@
+    return
 }
 
 $counts.GetEnumerator() | ForEach-Object {
